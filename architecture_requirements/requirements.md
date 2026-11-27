@@ -31,7 +31,7 @@ Build a greenfield migration microservice to replace Hyrax/Hyku batch import. Th
 | Logging / metrics | `semantic_logger` (JSON); `prometheus-client`; OpenTelemetry |
 | Testing | RSpec, WebMock, FactoryBot; real Postgres, Solr, MinIO via docker compose |
 | Linting / static analysis | RuboCop (style, lint, `Security/*` cops) with rubocop-rspec and rubocop-sequel; Reek (code smells) |
-| Security scanning | CodeQL (GitHub code scanning; verify it detects Roda/Sequel taint with a planted vulnerability); Semgrep (Ruby rulesets + project rules for JSONB key interpolation, RLS bypass, manifest path traversal, SSRF, CSV formula injection, archive extraction); bundler-audit + Renovate (weekly dependency PRs, OSV security updates) |
+| Security scanning | CodeQL (GitHub code scanning; verify it detects Roda/Sequel taint with a planted vulnerability); Semgrep (Ruby rulesets + project rules for JSONB key interpolation, RLS bypass, manifest path traversal, SSRF, CSV formula injection, archive extraction); bundler-audit + Dependabot (weekly version PRs and security updates) |
 
 ### Guardrails
 - No Rails, ActiveRecord, ActiveFedora, or Hyrax dependencies in the core service.
