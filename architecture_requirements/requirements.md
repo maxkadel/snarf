@@ -261,6 +261,31 @@ bin/console
 - **Fixtures**: Test data for various scenarios
 - **Mocking**: Mock external services for fast, reliable tests
 
+### Scale Testing
+Hyrax, Bulkrax, and Fedora slow down as a repository grows (e.g. Bulkrax's work lookup scans the whole table: 2.7 s per work at 1.3M rows). Those costs depend on data already in the repository, so importing into an empty database won't find them.
+
+- **Three axes, tested separately**:
+  - **Existing repository size**: empty, 100k, 1M, and 10M works (10× the stated capacity; one Hyku tenant already has 1.3M rows). Time per work must stay flat as the repository grows.
+  - **Batch size**: 10, 1,000, and 10,000 works, for worker memory and batch status/report times.
+  - **Shape**: a collection with 200k members, works with 1,000+ files, deep parent/child hierarchies, fields with hundreds of values, files from 1 KB to tens of GB.
+- **Realistic data**:
+  - Generator distributions (values per field, field lengths, file sizes, collection sizes) come from aggregate in-cluster queries of production repositories; no records leave the cluster.
+  - Public-domain metadata (e.g. DPLA's CC0 bulk data, much of it harvested from CONTENTdm) for messy real-world values and source-adapter tests.
+- **Cheap to set up**:
+  - Repository tiers are bulk-loaded (Postgres `COPY`, Solr bulk updates), not imported through the pipeline, and snapshotted so a run restores them in minutes.
+  - Seeded works point at placeholder files; imported files are generated from a seeded random stream as they're read, so checksums are real and repeatable without storing terabytes.
+- **Measured**:
+  - Time per work against repository size
+  - Query plans at the 10M tier, with `auto_explain` and `pg_stat_statements`; a sequential scan of a large table on a hot path fails the run
+  - Solr commit time, index size, and query latency
+  - Worker memory over a 100k-work run
+  - Export of a 1M-work tenant, which must stream in constant memory
+- **Where it runs**:
+  - Small tiers locally
+  - Every PR: a query-plan check against a restored 100k snapshot
+  - 1M and 10M tiers: weekly and before releases, in a short-lived in-cluster namespace sized like production, torn down afterwards
+- **Design for it**: Batched Solr commits instead of one per save, set-based inserts, and an index for every lookup the pipeline makes; scale tests confirm these hold.
+
 ### Error Reporting
 - **Client-Facing**: Clear, actionable error messages
 - **Logs**: Structured logs for debugging
