@@ -10,6 +10,7 @@ docker compose up
 ```
 
 Starts Postgres, Valkey, Solr, the API (`web`), and the Sidekiq `worker`. The API is at http://localhost:3000 (`/healthz` for a health check), and the Sidekiq dashboard at http://localhost:3000/jobs (user and password `snarf` in development).
+
 - Code is bind-mounted; restart `web`/`worker` to pick up changes.
 - Rebuild after changing `Gemfile` or `Gemfile.lock` (including pulling someone else's change): `docker compose build`. A `Bundler::GemNotFound` on startup means the image is stale.
 - Console: `docker compose run --rm web bin/console`
