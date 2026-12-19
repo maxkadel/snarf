@@ -2,3 +2,5 @@ detectors:
   UncommunicativeVariableName:
     accept:
       - r
+exclude_paths:
+  - bench
