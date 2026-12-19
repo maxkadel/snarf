@@ -19,7 +19,7 @@ x-app: &app
       GID: ${GID:-1000}
   environment: &app-env
     DATABASE_URL: postgres://snarf:snarf@db:5432/snarf_development
-    REDIS_URL: redis://redis:6379/0
+    REDIS_URL: redis://valkey:6379/0
     SOLR_URL: http://solr:8983/solr
     LOG_FORMAT: color
   volumes:
@@ -27,7 +27,7 @@ x-app: &app
   depends_on:
     db:
       condition: service_healthy
-    redis:
+    valkey:
       condition: service_healthy
     solr:
       condition: service_healthy
@@ -48,13 +48,13 @@ services:
       <<: *healthcheck
       test: ["CMD-SHELL", "pg_isready -U snarf -d snarf_development"]
 
-  redis:
+  valkey:
     <<: *hardening
-    image: redis:8-alpine
-    user: redis
+    image: valkey/valkey:9-alpine
+    user: valkey
     healthcheck:
       <<: *healthcheck
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "valkey-cli", "ping"]
 
   solr:
     <<: *hardening
