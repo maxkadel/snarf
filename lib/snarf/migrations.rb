@@ -16,7 +16,7 @@ module Snarf
     MIGRATION
 
     def self.run(db: Snarf::DB, dir: DIR, target: nil)
-      Sequel::Migrator.run(db, dir, use_timestamps: true, target:)
+      Sequel::TimestampMigrator.run(db, dir, target:, use_advisory_lock: true)
     end
 
     def self.generate(name, dir: DIR, time: Time.now.utc)

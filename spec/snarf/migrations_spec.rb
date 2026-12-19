@@ -7,10 +7,10 @@ require_relative '../../config/boot'
 RSpec.describe Snarf::Migrations do
   describe '.run' do
     it 'runs timestamped migrations from db/migrate against the app database' do
-      allow(Sequel::Migrator).to receive(:run)
+      allow(Sequel::TimestampMigrator).to receive(:run)
       described_class.run(target: 20_260_101_000_000)
-      expect(Sequel::Migrator).to have_received(:run)
-        .with(Snarf::DB, described_class::DIR, use_timestamps: true, target: 20_260_101_000_000)
+      expect(Sequel::TimestampMigrator).to have_received(:run)
+        .with(Snarf::DB, described_class::DIR, target: 20_260_101_000_000, use_advisory_lock: true)
     end
   end
 

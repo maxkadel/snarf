@@ -31,7 +31,7 @@ In Docker, prefix with `docker compose run --rm web`. In production, run `bundle
 
 ## Tests and checks
 
-Run locally (Ruby version in `Dockerfile`), or in the container by prefixing with `docker compose run --rm --no-deps web`.
+Run in Docker with the `test` service, which uses the `snarf_test` database and starts Postgres, Redis, and Solr if needed: `docker compose run --rm test` runs the specs, and `docker compose run --rm test bundle exec rubocop` runs any other check. You can also run them locally (Ruby version in `Dockerfile`).
 
 | Check | Command |
 |---|---|
@@ -40,7 +40,9 @@ Run locally (Ruby version in `Dockerfile`), or in the container by prefixing wit
 | Code smells | `bundle exec reek .` |
 | Vulnerable gems | `bundle exec bundle-audit check --update` |
 
-Tests and linters don't need Postgres, Redis, or Solr running yet. CI runs all four in the dev image against a fresh Postgres, after migrating it up, all the way down, and up again so every migration must roll back cleanly. It also builds the production images. CI runs on every pull request and push to `main`.
+CI runs all four through the same `test` service in `docker-compose.yml`, so CI and local development share one setup. Before the specs it migrates `snarf_test` up, all the way down, and up again, so every migration must roll back cleanly. It also builds the production images. CI runs on every pull request and push to `main`.
+
+The `snarf_test` database is created when the `db` volume is first initialized. If your volume predates that, create it once: `docker compose exec db createdb -U snarf snarf_test`.
 
 `lib/` must have 100% line and branch coverage. Every `rspec` run writes `coverage/index.html`; the minimum is only enforced when `CI` is set, so running a single spec file locally doesn't fail. To check locally: `CI=1 bundle exec rspec`.
 
