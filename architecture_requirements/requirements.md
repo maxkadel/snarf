@@ -18,7 +18,7 @@ Build a greenfield migration microservice to replace Hyrax/Hyku batch import. Th
 | Developer tooling | `bin/web`, `bin/worker`, `bin/console` (IRB with app loaded); Rake for migrations (`db:migrate`, `db:new_migration`) and operational tasks |
 | Database | Sequel + `sequel_pg`; Sequel migrations; `copy_into` / `multi_insert` / `insert_conflict` for batched, idempotent writes |
 | Background jobs | Sidekiq on Valkey 9 (BSD-licensed Redis fork; avoids Redis 8's licensing; Sidekiq needs 7.2 or later); enqueued through a thin `Snarf::Jobs.enqueue` wrapper so the backend is swappable |
-| Tenant schemas | Stored as JSON Schema; validated with `json_schemer` |
+| Tenant schemas | Hyrax flexible metadata (M3) profiles, the same YAML Hyku uses; each profile version compiles to JSON Schema per class, validated with `json_schemer` |
 | API param validation | `dry-validation` |
 | API contract / docs | Hand-written `openapi.yaml` (spec-first; target OpenAPI 3.0 unless `committee` 3.1 support is confirmed); `committee` middleware for request validation and RSpec response conformance; Swagger UI or Redoc served statically at `/docs` |
 | CSV / TSV / JSON | stdlib `csv` (streaming `CSV.foreach`, configurable `col_sep`, encoding transcoding on open); `oj` for JSON |
@@ -91,6 +91,7 @@ bin/console
 1. **Data Migration**: Import CSV metadata + files from hard drives/remote storage
 2. **Batch Import**: Process up to 10,000 works in a single batch
 3. **Flexible Source Formats**: Support CSV, TSV, JSON exports from various systems
+4. **Migrating from another platform**: Take a full export (metadata and files) from a system such as CONTENTdm or Digital Commons plus the destination tenant's M3 profile, and migrate it (see Migrating from Other Systems)
 
 ### Scale Requirements
 - **Total Capacity**: Handle 1,000,000+ works across all tenants
@@ -123,13 +124,13 @@ bin/console
   - `files` (file references)
   - `import_jobs` (tracking)
   - `tenants` (tenant configuration)
-  - `tenant_schemas` (per-tenant metadata definitions)
+  - `tenant_schemas` (versioned M3 profiles per tenant, plus the compiled JSON Schema)
   - `import_errors` (per-record errors: import job, source row, category, field, message; backs `/api/imports/:id/errors`)
   - `audit_events` (who did what, to which tenant, when; written in the same transaction as the change)
 
 ### Search
 - **Indexing**: Separate Solr cores per tenant
-- **Selective Indexing**: Only frequently queried fields go to Solr
+- **Selective Indexing**: Only fields with `indexing` entries in the tenant's M3 profile go to Solr, using the profile's field names
 - **Standard Fields**: title, creator, description, date_created, etc.
 - **Custom Fields**: Stored in PostgreSQL, queryable via DB or Solr (optional)
 
@@ -160,7 +161,7 @@ bin/console
   - etc.
 - **Custom Metadata** (JSONB, tenant-specific):
   - Flexible key-value storage
-  - Schema defined per tenant
+  - Schema defined per tenant by its M3 profile
   - Zero data loss from source systems
 
 ---
@@ -178,14 +179,14 @@ bin/console
    - Handle large files with streaming (no full memory load)
    - Support UTF-8 and other common encodings
 
-3. **Schema Mapping**:
-   - Map source CSV columns to internal data model
-   - Support per-tenant schema definitions
-   - Handle data type transformations (string, array, date, number)
+3. **Schema Mapping** (driven by the tenant's M3 profile):
+   - The work type column picks the class; only properties `available_on` that class apply
+   - Columns match property names, or a profile `mappings` term (e.g. `dc:title` via `simple_dc_pmh`), or a per-import alias
+   - Handle data type transformations from `data_type` and `range` (string, array, date, number)
 
 4. **Validation**:
-   - Required field validation
-   - Data type validation
+   - Required fields and cardinality from the profile (`cardinality`, `form.required`)
+   - Data type and controlled values (`range`, `controlled_values`)
    - File existence checks
    - Custom validation rules per tenant
 
@@ -201,13 +202,32 @@ bin/console
    - Support for dynamic field addition
 
 ### Metadata Flexibility
-- **Schema Definition**: Per-tenant metadata schema
+- **Schema Definition**: Per-tenant M3 profile, the format Hyrax flexible metadata uses, so a tenant's profile works in both Hyku and Snarf
+- **Profile versions**: Each work records the profile version it was validated against; a new version doesn't silently invalidate existing works
+- **Shapes import and export**: The profile decides which columns an import accepts per work type, and the columns, order, and headers of an export (property names or a `mappings` vocabulary such as `simple_dc_pmh`)
+- **Unmapped columns**: Kept in custom metadata and reported as warnings, not rejected (zero data loss)
 - **Flexible Storage**: All source metadata preserved
 - **Query Support**: 
   - Full-text search on indexed fields
   - Exact match queries
   - Faceting/filtering on custom fields
 - **Display**: Support display of custom fields (from PostgreSQL or Solr)
+
+### Migrating from Other Systems
+Inputs are a source system's own export (metadata and files) and the destination tenant's M3 profile. Nothing is written until the person has reviewed a dry run.
+
+1. **Source adapters**, one per system, turn its export into normalized records and keep every source field:
+   - **CONTENTdm**: metadata export (tab-delimited or XML); files fetched through the CONTENTdm API, since the export doesn't include them; compound objects become a parent work with ordered files or child works
+   - **Digital Commons**: per-series batch export spreadsheets; files fetched from their download URLs; split author columns joined into names
+   - **OAI-PMH** Dublin Core as a fallback for any system that offers it
+2. **Proposed mapping**: Source fields map to M3 properties through Dublin Core. Source systems label their fields with DC terms, and M3 properties carry `property_uri` and `mappings` (`simple_dc_pmh`, `qualified_dc_pmh`). Snarf proposes the mapping; the person adjusts it.
+3. **Dry-run report** before any write:
+   - Source fields with no destination (kept as custom metadata, not dropped)
+   - Required properties that no source field fills
+   - Values that fail controlled vocabularies (e.g. free-text rights where the profile expects a rightsstatements.org URI)
+   - Transformations Snarf will apply: splitting multi-valued fields (CONTENTdm's `;`), normalizing dates, inverting `Last, First` names
+4. **Saved crosswalks**: The reviewed mapping is stored per source system, collection, and profile version, so later collections from the same source reuse it and a migration can be rerun exactly.
+5. **Verified completeness**: Record counts and every file's checksum are reconciled against the source export, so zero data loss is checked, not assumed.
 
 ### API
 - **REST API**: For programmatic imports
@@ -304,7 +324,7 @@ bin/console
 - **Box**: Commonly used at Universities
 
 ### Data Formats
-- **Input**: CSV, TSV, JSON, BagIt (phase 2?)
+- **Input**: CSV, TSV, JSON, BagIt (phase 2?); CONTENTdm and Digital Commons exports through source adapters
 - **Output**: PostgreSQL records, Solr documents, roundtrippable CSV/TSV/JSON/BagIt - an export should be able to be imported and result in the same objects as were exported.
 - **File Manifests**: CSV with file paths and checksums
 
