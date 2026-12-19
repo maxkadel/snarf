@@ -16,6 +16,19 @@ Starts Postgres, Redis, Solr, the API (`web`), and the Sidekiq `worker`. The API
 - Console: `docker compose run --rm web bin/console`
 - On Linux, set `UID` and `GID` in `.env` to your own so files created in the container are owned by you.
 
+## Database migrations
+
+Sequel migrations live in `db/migrate/`, named with a UTC timestamp.
+
+| Task | Command |
+|---|---|
+| Create a migration | `bundle exec rake "db:new_migration[create_widgets]"` |
+| Migrate to latest | `bundle exec rake db:migrate` |
+| Migrate up or down to a version | `VERSION=20261219083015 bundle exec rake db:migrate` |
+| Roll back everything | `VERSION=0 bundle exec rake db:migrate` |
+
+In Docker, prefix with `docker compose run --rm web`. In production, run `bundle exec rake db:migrate` from the `web` image (for example as a Kubernetes Job) before rolling out new pods. The first migration on an empty database logs a `schema_migrations does not exist` error from Sequel's table check; that's expected.
+
 ## Tests and checks
 
 Run locally (Ruby version in `Dockerfile`), or in the container by prefixing with `docker compose run --rm --no-deps web`.
@@ -27,7 +40,7 @@ Run locally (Ruby version in `Dockerfile`), or in the container by prefixing wit
 | Code smells | `bundle exec reek .` |
 | Vulnerable gems | `bundle exec bundle-audit check --update` |
 
-Tests and linters don't need Postgres, Redis, or Solr running. CI runs all four in the dev image, and builds the production images, on every pull request and push to `main`.
+Tests and linters don't need Postgres, Redis, or Solr running yet. CI runs all four in the dev image against a fresh Postgres, after migrating it up, all the way down, and up again so every migration must roll back cleanly. It also builds the production images. CI runs on every pull request and push to `main`.
 
 `lib/` must have 100% line and branch coverage. Every `rspec` run writes `coverage/index.html`; the minimum is only enforced when `CI` is set, so running a single spec file locally doesn't fail. To check locally: `CI=1 bundle exec rspec`.
 

@@ -15,8 +15,20 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: snarf
+          POSTGRES_PASSWORD: snarf
+          POSTGRES_DB: snarf_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
     env:
-      RUN: docker run --rm -e CI snarf-dev bundle exec
+      RUN: >-
+        docker run --rm --network host -e CI -e VERSION -e APP_ENV=test
+        -e DATABASE_URL=postgres://snarf:snarf@localhost:5432/snarf_test
+        snarf-dev bundle exec
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -28,6 +40,11 @@ jobs:
           load: true
           cache-from: type=gha,scope=dev
           cache-to: type=gha,scope=dev,mode=max
+      - name: Migrations (up, down, up)
+        run: |
+          $RUN rake db:migrate
+          VERSION=0 $RUN rake db:migrate
+          $RUN rake db:migrate
       - name: RSpec
         run: $RUN rspec
       - name: RuboCop

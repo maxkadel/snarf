@@ -10,6 +10,7 @@
 # See https://docs.rubocop.org/rubocop/configuration
 
 plugins:
+  - rubocop-rake
   - rubocop-rspec
   - rubocop-sequel
 
