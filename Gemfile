@@ -12,6 +12,7 @@ gem 'oj', '>= 3.17'
 gem 'pg', '>= 1.7'
 gem 'prometheus-client', '>= 5.0'
 gem 'puma', '>= 8.1'
+gem 'rake', '>= 13.4'
 gem 'roda', '>= 3.110'
 gem 'rsolr', '>= 3.0'
 gem 'semantic_logger', '>= 5.3'
@@ -27,6 +28,7 @@ group :development, :test do
   gem 'reek', '>= 6.6', require: false
   gem 'rspec', '>= 3.13'
   gem 'rubocop', '>= 1.93', require: false
+  gem 'rubocop-rake', '>= 0.7', require: false
   gem 'rubocop-rspec', '>= 3.11', require: false
   gem 'rubocop-sequel', '>= 0.4', require: false
 end
