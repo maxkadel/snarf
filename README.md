@@ -9,7 +9,7 @@ Pluggable batch migration API for Postgres, Solr, and files.
 docker compose up
 ```
 
-Starts Postgres, Redis, Solr, the API (`web`), and the Sidekiq `worker`. The API is at http://localhost:3000 (`/healthz` for a health check).
+Starts Postgres, Valkey, Solr, the API (`web`), and the Sidekiq `worker`. The API is at http://localhost:3000 (`/healthz` for a health check).
 
 - Code is bind-mounted; restart `web`/`worker` to pick up changes.
 - Rebuild after changing `Gemfile` or `Gemfile.lock`: `docker compose build`
@@ -31,7 +31,7 @@ In Docker, prefix with `docker compose run --rm web`. In production, run `bundle
 
 ## Tests and checks
 
-Run in Docker with the `test` service, which uses the `snarf_test` database and starts Postgres, Redis, and Solr if needed: `docker compose run --rm test` runs the specs, and `docker compose run --rm test bundle exec rubocop` runs any other check. You can also run them locally (Ruby version in `Dockerfile`).
+Run in Docker with the `test` service, which uses the `snarf_test` database and starts Postgres, Valkey, and Solr if needed: `docker compose run --rm test` runs the specs, and `docker compose run --rm test bundle exec rubocop` runs any other check. You can also run them locally (Ruby version in `Dockerfile`).
 
 | Check | Command |
 |---|---|
@@ -75,7 +75,7 @@ docker build --target worker -t ghcr.io/samvera-labs/snarf-worker:TAG .
 |---|---|---|
 | `APP_ENV` | `development` | `production` in production images |
 | `DATABASE_URL` | `postgres://localhost/snarf_<APP_ENV>` | Required in production |
-| `REDIS_URL` | `redis://localhost:6379` | Used by Sidekiq |
+| `REDIS_URL` | `redis://localhost:6379` | Valkey for Sidekiq (any Redis-protocol server works) |
 | `DB_POOL` | `5` | Keep ≥ `PUMA_THREADS` and Sidekiq concurrency (default 5) |
 | `PUMA_THREADS` | `3` | Threads per Puma process |
 | `WEB_CONCURRENCY` | `0` | Puma worker processes; `0` runs a single process |
