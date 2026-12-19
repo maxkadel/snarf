@@ -17,7 +17,7 @@ Build a greenfield migration microservice to replace Hyrax/Hyku batch import. Th
 | Code loading | Zeitwerk over `lib/snarf/` (gem-style: file path = constant path) |
 | Developer tooling | `bin/web`, `bin/worker`, `bin/console` (IRB with app loaded); Rake for migrations (`db:migrate`, `db:new_migration`) and operational tasks |
 | Database | Sequel + `sequel_pg`; Sequel migrations; `copy_into` / `multi_insert` / `insert_conflict` for batched, idempotent writes |
-| Background jobs | Sidekiq on Valkey 7.2+ (BSD-licensed Redis fork; avoids Redis 8's licensing); enqueued through a thin `Snarf::Jobs.enqueue` wrapper so the backend is swappable |
+| Background jobs | Sidekiq on Valkey 9 (BSD-licensed Redis fork; avoids Redis 8's licensing; Sidekiq needs 7.2 or later); enqueued through a thin `Snarf::Jobs.enqueue` wrapper so the backend is swappable |
 | Tenant schemas | Stored as JSON Schema; validated with `json_schemer` |
 | API param validation | `dry-validation` |
 | API contract / docs | Hand-written `openapi.yaml` (spec-first; target OpenAPI 3.0 unless `committee` 3.1 support is confirmed); `committee` middleware for request validation and RSpec response conformance; Swagger UI or Redoc served statically at `/docs` |
@@ -293,7 +293,7 @@ bin/console
 ### External Systems
 - **PostgreSQL**: Primary metadata storage
 - **Solr**: Search index
-- **Valkey 7.2+**: Sidekiq job signals (not a source of truth)
+- **Valkey 9** (Sidekiq needs 7.2 or later): Sidekiq job signals (not a source of truth)
 - **S3**: Primary file storage
 - **Fedora 6**: Legacy compatibility
 - **EFS**: Alternative file storage
