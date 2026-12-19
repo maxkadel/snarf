@@ -16,18 +16,30 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     env:
-      RUN: docker run --rm -e CI snarf-dev bundle exec
+      RUN: docker compose run --rm -e CI -e VERSION test bundle exec
     steps:
       - uses: actions/checkout@v7
+      - name: Match container user to the runner
+        run: |
+          echo "UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "GID=$(id -g)" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v4
       - name: Build dev image
         uses: docker/build-push-action@v7
         with:
           target: dev
-          tags: snarf-dev
+          tags: snarf-test
+          build-args: |
+            UID=${{ env.UID }}
+            GID=${{ env.GID }}
           load: true
           cache-from: type=gha,scope=dev
           cache-to: type=gha,scope=dev,mode=max
+      - name: Migrations (up, down, up)
+        run: |
+          $RUN rake db:migrate
+          VERSION=0 $RUN rake db:migrate
+          $RUN rake db:migrate
       - name: RSpec
         run: $RUN rspec
       - name: RuboCop

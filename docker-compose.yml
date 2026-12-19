@@ -1,3 +1,5 @@
+name: snarf
+
 x-hardening: &hardening
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -15,7 +17,7 @@ x-app: &app
     args:
       UID: ${UID:-1000}
       GID: ${GID:-1000}
-  environment:
+  environment: &app-env
     DATABASE_URL: postgres://snarf:snarf@db:5432/snarf_development
     REDIS_URL: redis://redis:6379/0
     SOLR_URL: http://solr:8983/solr
@@ -41,6 +43,7 @@ services:
       POSTGRES_DB: snarf_development
     volumes:
       - db:/var/lib/postgresql
+      - ./config/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
       <<: *healthcheck
       test: ["CMD-SHELL", "pg_isready -U snarf -d snarf_development"]
@@ -78,6 +81,15 @@ services:
   worker:
     <<: *app
     command: bin/worker
+
+  test:
+    <<: *app
+    profiles: [test]
+    environment:
+      <<: *app-env
+      APP_ENV: test
+      DATABASE_URL: postgres://snarf:snarf@db:5432/snarf_test
+    command: bundle exec rspec
 
 volumes:
   db:

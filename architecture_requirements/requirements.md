@@ -15,7 +15,7 @@ Build a greenfield migration microservice to replace Hyrax/Hyku batch import. Th
 | Runtime | Current stable MRI Ruby, YJIT enabled |
 | HTTP API | Roda on Puma (cluster mode); thin layer over plain-Ruby core |
 | Code loading | Zeitwerk over `lib/snarf/` (gem-style: file path = constant path) |
-| Developer tooling | `bin/web`, `bin/worker`, `bin/console` (IRB with app loaded); `bin/*` scripts for tasks like migrations (no Rake until needed) |
+| Developer tooling | `bin/web`, `bin/worker`, `bin/console` (IRB with app loaded); Rake for migrations (`db:migrate`, `db:new_migration`) and operational tasks |
 | Database | Sequel + `sequel_pg`; Sequel migrations; `copy_into` / `multi_insert` / `insert_conflict` for batched, idempotent writes |
 | Background jobs | Sidekiq (requires Redis or Valkey 7.2+); enqueued through a thin `Snarf::Jobs.enqueue` wrapper so the backend is swappable |
 | Tenant schemas | Stored as JSON Schema; validated with `json_schemer` |
@@ -30,7 +30,7 @@ Build a greenfield migration microservice to replace Hyrax/Hyku batch import. Th
 | Auth / rate limiting | `jwt`; `rack-attack` |
 | Logging / metrics | `semantic_logger` (JSON); `prometheus-client`; OpenTelemetry |
 | Testing | RSpec, WebMock, FactoryBot; real Postgres, Solr, MinIO via docker compose |
-| Linting / static analysis | RuboCop (style, lint, `Security/*` cops) with rubocop-rspec and rubocop-sequel; Reek (code smells) |
+| Linting / static analysis | RuboCop (style, lint, `Security/*` cops) with rubocop-rspec, rubocop-sequel and rubocop-rake; Reek (code smells) |
 | Security scanning | CodeQL (GitHub code scanning; verify it detects Roda/Sequel taint with a planted vulnerability); Semgrep (Ruby rulesets + project rules for JSONB key interpolation, RLS bypass, manifest path traversal, SSRF, CSV formula injection, archive extraction); bundler-audit + Dependabot (weekly version PRs and security updates) |
 
 ### Guardrails
