@@ -205,7 +205,7 @@ GEM
       lint_roller (~> 1.1)
       rubocop (>= 1.72.1, < 2)
     ruby-progressbar (1.13.0)
-    semantic_logger (5.3.0)
+    semantic_logger (6.0.0)
       concurrent-ruby (~> 1.0)
       logger (~> 1.5)
     sequel (5.110.0)
@@ -370,7 +370,7 @@ CHECKSUMS
   rubocop-rspec (3.11.0) sha256=3be37ecf0330634f4e53e0491ed71424daf004e33120bb6c7c5e17d67267c091
   rubocop-sequel (0.4.1) sha256=f325dc470c1e3191a616b41a4bf8cfbb2c3c2f4fbc2eee6286de019ca1f7c113
   ruby-progressbar (1.13.0) sha256=80fc9c47a9b640d6834e0dc7b3c94c9df37f08cb072b7761e4a71e22cff29b33
-  semantic_logger (5.3.0) sha256=6a06d8345325b3bca9a500c5ac94c66ad1c2aab0e2b63c22f926e6f9171ae298
+  semantic_logger (6.0.0) sha256=c0e57123152e588233441e17080107c9822543f12a6c8188814a64c815ae8727
   sequel (5.110.0) sha256=c316335b352adb4109bb02ade237b1a6dbd493493def34542ce05893f62138ae
   sequel_pg (1.20.0) sha256=230a8094cf4cb07754a928fa3a3fe1c34794a81001c978c6c51d5bd5acbd33a2
   sidekiq (8.1.7) sha256=91ad48c7e6c32e1846bf1d5b74c27948758049b93fed0cb539f8d586c7de3415
