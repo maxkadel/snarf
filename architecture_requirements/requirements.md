@@ -1,13 +1,26 @@
-# Migration Service - Project Requirements
+# Derivatives Service - Project Requirements
 
 ## Overview
-Build a greenfield migration microservice to replace Hyrax/Hyku batch import. The service will be clean, reliable, performant, and capable of migrating data from various sources.
+Build a service that generates derivatives for Samvera repositories (Hyku and Hyrax): thumbnails, access copies of audio and video, extracted text and OCR. It writes them to object storage and tells the repository where they are. It replaces Hyrax's derivative jobs one repository at a time, beside the existing system, rather than replacing Hyrax.
+
+### Why derivatives first
+Profiling Bulkrax imports on a Hyku staging deployment (December 2026):
+- **Largest cost with files:** a work with one 9 MB JPEG took 27.8 job-seconds, against 6.9 for the same work without a file. Derivatives were 12.1 s of it.
+- **Unreliable:** 4 of 50 derivative jobs failed on the first attempt, from a temp-file race in hydra-derivatives that is fixed upstream but unreleased.
+- **Starves interactive work:** all jobs share one queue, so a staff upload made during a 2,000-work import waited a median 12.7 minutes, and up to 37, for its thumbnail (5 s when idle).
+- **Storage cost:** derivatives and the image tile cache sit on network file storage (EFS), billed at roughly ten times object storage, and some derivative writers bypass Hyrax's storage adapter.
+- **Clean boundary:** a derivative depends only on one original file and a recipe. Hyrax already looks derivatives up as file metadata by use (`thumbnail_file` and so on), so the service can take over generation without changing display.
+
+The upstream gems (`hydra-derivatives`, `hydra-file_characterization`) get little maintenance, so improving them in place has no reviewers to lean on.
+
+### Before building
+Profile Hyrax's derivative pipeline first: time each step (download, characterization, each tool run, upload) for images, PDFs, audio and video, so the targets below rest on measurements and the first slice is the one that costs the most.
 
 ---
 
 ## Language & Runtime
 
-**Ruby, without Rails.** Expected maintainers are Samvera community developers, so Ruby keeps the contributor pool. Current batch import is slow because of its architecture (per-object Fedora/Solr round trips, one job per item), not because of Ruby; the guardrails below are what deliver Constraint 5.
+**Ruby, without Rails.** Expected maintainers are Samvera community developers. The heavy work runs in external tools (libvips, ImageMagick, ffmpeg, Tesseract, Poppler), which run outside Ruby's global VM lock, so a worker can usefully run a few threads per process.
 
 ### Stack
 | Concern | Choice |
@@ -16,39 +29,40 @@ Build a greenfield migration microservice to replace Hyrax/Hyku batch import. Th
 | HTTP API | Roda on Puma (cluster mode); thin layer over plain-Ruby core |
 | Code loading | Zeitwerk over `lib/snarf/` (gem-style: file path = constant path) |
 | Developer tooling | `bin/web`, `bin/worker`, `bin/console` (IRB with app loaded); Rake for migrations (`db:migrate`, `db:new_migration`) and operational tasks |
-| Database | Sequel + `sequel_pg`; Sequel migrations; `copy_into` / `multi_insert` / `insert_conflict` for batched, idempotent writes |
+| Database | Sequel + `sequel_pg`; Sequel migrations; `insert_conflict` for idempotent writes |
 | Background jobs | Sidekiq on Valkey 9 (BSD-licensed Redis fork; avoids Redis 8's licensing; Sidekiq needs 7.2 or later); enqueued through a thin `Snarf::Jobs.enqueue` wrapper so the backend is swappable |
-| Tenant schemas | Stored as JSON Schema; validated with `json_schemer` |
+| Images | `ruby-vips` (libvips: streaming, low memory) first; ImageMagick only for formats libvips can't read |
+| Audio / video | `ffmpeg` / `ffprobe` subprocesses |
+| Text and OCR | Poppler (`pdftotext`, `pdftoppm`), Tesseract (hOCR and plain text) |
+| Office documents | LibreOffice headless to PDF, then the PDF path |
+| Subprocesses | One wrapper for every tool: argument arrays (never a shell string), timeout, kills the whole process group, captures stderr, records a span |
 | API param validation | `dry-validation` |
 | API contract / docs | Hand-written `openapi.yaml` (spec-first; target OpenAPI 3.0 unless `committee` 3.1 support is confirmed); `committee` middleware for request validation and RSpec response conformance; Swagger UI or Redoc served statically at `/docs` |
-| CSV / TSV / JSON | stdlib `csv` (streaming `CSV.foreach`, configurable `col_sep`, encoding transcoding on open); `oj` for JSON |
-| HTTP client | Faraday |
-| Storage adapters | `aws-sdk-s3` (S3/MinIO, multipart); `rclone` CLI subprocess (OneDrive, Box, others); Globus Transfer API and Fedora 6 (LDP) via Faraday; local filesystem (also covers EFS mounts) |
-| Solr | `rsolr`, batched adds with `commitWithin` |
-| BagIt | `bagit` gem |
-| CLI | Thor |
+| HTTP client | Faraday (callbacks to the repository) |
+| Storage | `aws-sdk-s3` (S3/MinIO, multipart, streaming); local filesystem for tests and repositories still on EFS |
 | Auth / rate limiting | `jwt`; `rack-attack` |
-| Logging / metrics | `semantic_logger` (JSON); `prometheus-client`; OpenTelemetry |
-| Testing | RSpec, WebMock, FactoryBot; real Postgres, Solr, MinIO via docker compose |
+| Logging / metrics | `semantic_logger` (JSON); `prometheus-client`; OpenTelemetry, with a span per tool run |
+| Testing | RSpec, WebMock, FactoryBot; real Postgres and MinIO via docker compose; a corpus of sample files per format, including broken ones |
 | Linting / static analysis | RuboCop (style, lint, `Security/*` cops) with rubocop-rspec, rubocop-sequel and rubocop-rake; Reek (code smells) |
-| Security scanning | CodeQL (GitHub code scanning; verify it detects Roda/Sequel taint with a planted vulnerability); Semgrep (Ruby rulesets + project rules for JSONB key interpolation, RLS bypass, manifest path traversal, SSRF, CSV formula injection, archive extraction); bundler-audit + Dependabot (weekly version PRs and security updates) |
+| Security scanning | CodeQL; Semgrep (Ruby rulesets + project rules for shell interpolation in subprocess calls, path traversal in storage keys, SSRF in callback URLs, Sequel SQL interpolation); bundler-audit + Dependabot (weekly version PRs and security updates) |
 
 ### Guardrails
 - No Rails, ActiveRecord, ActiveFedora, or Hyrax dependencies in the core service.
-- Batch every write: Postgres via `COPY`/multi-row upserts, Solr via batched updates. No per-record round trips.
-- Jobs operate on chunks of records, not one job per work.
-- Postgres is the source of truth for job state; Valkey is only a signal:
-  - Chunk status lives in Postgres (`pending`, `running`, `done`, `failed`).
+- Postgres is the source of truth for request state; Valkey is only a signal:
+  - Request status lives in Postgres (`pending`, `running`, `done`, `failed`).
   - Enqueue only after the transaction commits.
-  - A periodic reconciler re-enqueues chunks stuck in `pending`/`running`, covering Valkey data loss and crashed pods.
+  - A periodic reconciler re-enqueues requests stuck in `pending`/`running`, covering Valkey data loss and crashed pods.
   - Jobs are idempotent, so duplicate signals are harmless.
-- File bytes never pass through API pods; transfers go storage-to-storage.
+- **Interactive before bulk:** a single upload goes on a separate, higher-weight queue from a migration's thousands of requests, so a bulk job never delays it. Queue order is covered by a test, since inverted priorities went unnoticed in Hyku for a year.
+- **Idempotent outputs:** a derivative's storage key comes from the original's checksum and the recipe's version, so a retry or a rerun finds the existing output and skips the work.
+- **Temp files:** each job works in its own directory, created at start and removed in `ensure`, never a shared path under `/tmp`. Originals stream from storage to that directory once; no file is read whole into memory.
+- **Subprocess limits:** every tool call has a timeout and runs in its own process group; a job's memory and disk use are bounded so one huge file can't take down a worker.
+- File bytes never pass through API pods; workers read and write storage directly.
 - Storage adapters implement one small interface so new backends don't touch the core.
 - Puma thread-starvation prevention:
   - Sequel `max_connections` ≥ Puma max threads, and ≥ Sidekiq concurrency in workers (Sequel defaults to 4).
-  - API requests stay thin: validate, enqueue, read status. Slow work goes to Sidekiq workers.
-  - Every outbound call (Solr, storage, Globus, Fedora) has connect/read timeouts; Postgres has `statement_timeout`.
-  - Slow clients are buffered by the ingress/reverse proxy, not Puma.
+  - API requests stay thin: validate, enqueue, read status.
+  - Every outbound call (storage, callbacks) has connect/read timeouts; Postgres has `statement_timeout`.
   - Scale with Puma workers (processes) and pods, keeping threads per worker low (~3-5).
   - Expose Puma stats (busy threads, backlog) as metrics.
 
@@ -58,12 +72,11 @@ File path always matches constant path (`Snarf::Storage::S3` → `lib/snarf/stor
 lib/snarf/
   web.rb             # Snarf::Web (Roda app)
   routes/            # Roda hash_branches, one file per resource (not autoloaded)
-  operations/        # single-purpose classes (Snarf::Operations::ValidateRecord, ...)
-  input/             # CSV, TSV, JSON, BagIt, (future) deposit form
-  storage/           # S3, rclone, Globus, Fedora, local
+  recipes/           # one class per derivative type (Snarf::Recipes::Thumbnail, ...)
+  tools/             # subprocess wrappers (Snarf::Tools::Vips, ...Ffmpeg, ...Tesseract)
+  storage/           # S3, local
   jobs/              # Sidekiq jobs
   models/            # thin Sequel models
-  cli/               # Thor commands
 config/
   boot.rb            # bundler, logging, DB, Sidekiq, Zeitwerk
   puma.rb
@@ -75,266 +88,150 @@ bin/console
 ```
 
 ### Architecture
-- **Pattern**: Standalone service, separate from Hyrax/Hyku; migration is separable from display.
-- **Phase 1**: Standalone migration service with new backend.
-- **Phase 2**: Hyrax adapter shipped as a gem loaded inside Hyku, calling Hyrax transactions for dual-write and verification.
-- **Phase 3**: Gradual migration off Hyrax.
-- **Single deposit is a batch of one**: Keep the pipeline usable for future UI self-deposit.
-  - The core pipeline accepts normalized records + file references, never source rows. CSV, TSV, JSON, BagIt, and a future deposit form are input adapters.
-  - Works carry a `state` (`draft`, `pending_review`, `published`); batch imports set `published`.
+- **Pattern**: Standalone service beside Hyku, replacing one component (derivative generation), not the repository.
+- **Phase 1**: Image thumbnails for one Hyku tenant, behind a per-tenant switch, with Hyrax's derivative job as the fallback.
+- **Phase 2**: Audio and video access copies, PDF and office thumbnails, extracted text.
+- **Phase 3**: OCR and page images for IIIF Print, then characterization, which shares the same download and the same unmaintained upstream.
+- **Hyku side**: a small gem loaded in Hyku replaces the work of Hyrax's derivative job with a request to the service, and records the results as Hyrax file metadata when the callback arrives. Everything else in Hyku stays as it is.
 
 ---
 
 ## Core Requirements
 
 ### Primary Use Cases
-1. **Data Migration**: Import CSV metadata + files from hard drives/remote storage
-2. **Batch Import**: Process up to 10,000 works in a single batch
-3. **Flexible Source Formats**: Support CSV, TSV, JSON exports from various systems
+1. **Upload**: A staff member uploads one file; its thumbnail exists within seconds, even while a migration runs.
+2. **Bulk**: A migration or reindex requests derivatives for thousands of files; they're produced at a predictable rate without starving uploads.
+3. **Regenerate**: A recipe changes (a larger thumbnail, a new video profile); the affected derivatives are regenerated in the background, by tenant and type.
+
+### Derivative types
+| Source | Derivatives | Replaces |
+|---|---|---|
+| Image | Thumbnail | Hyrax image derivatives |
+| PDF | Thumbnail, extracted text | Hyrax PDF derivatives |
+| Office document | Thumbnail, extracted text (through PDF) | Hyrax office derivatives |
+| Audio | MP3 and OGG access copies | Hyrax audio derivatives |
+| Video | MP4 and WebM access copies, thumbnail | Hyrax video derivatives |
+| PDF or page image (phase 3) | Page images, plain text, hOCR, word coordinates | IIIF Print derivatives |
+
+The outputs match what Hyrax produces today (formats, sizes and file metadata uses), so Hyku's display needs no change.
 
 ### Scale Requirements
-- **Total Capacity**: Handle 1,000,000+ works across all tenants
-- **Batch Size**: Support batches of up to 10,000 works
-- **File Size Range**: 500 MiB to 2 PiB total per collection
-- **Concurrency**: Efficient processing of multiple simultaneous imports
+- **Throughput**: at least 10,000 image derivatives an hour from a migration, scaling linearly with worker pods.
+- **Interactive latency**: a single image's thumbnail within 30 seconds of the request, even while a migration's requests are queued.
+- **Files**: originals from a few KB to tens of GB; video and large TIFFs must not need memory in proportion to their size.
 
 ---
 
 ## Technical Requirements
 
 ### Storage
-- **Pluggable Storage Adapters** (interface-based):
-  - S3/MinIO (primary)
-  - Fedora 6 (for legacy compatibility)
-  - EFS (Elastic File System)
-  - Globus
-  - Local filesystem (for testing/migration)
-  - OneDrive
-  - Box
+- **S3/MinIO** (primary): reads originals where the repository keeps them, writes derivatives under `<tenant>/<file id>/<recipe>/<version>`.
+- **Local filesystem**: for tests, and for repositories whose originals are still on EFS.
+- Derivatives in S3 are served by the repository through presigned URLs or a CDN, not proxied through Rails.
 
 ### Database
 - **Primary Database**: PostgreSQL
-- **Schema Design**:
-  - Single schema with `tenant_id` column on all tables
-  - Row-Level Security (RLS) for multi-tenancy
-  - JSONB column for flexible metadata
 - **Tables**:
-  - `works` (system fields + metadata)
-  - `files` (file references)
-  - `import_jobs` (tracking)
-  - `tenants` (tenant configuration)
-  - `tenant_schemas` (per-tenant metadata definitions)
-  - `import_errors` (per-record errors: import job, source row, category, field, message; backs `/api/imports/:id/errors`)
-  - `audit_events` (who did what, to which tenant, when; written in the same transaction as the change)
-
-### Search
-- **Indexing**: Separate Solr cores per tenant
-- **Selective Indexing**: Only frequently queried fields go to Solr
-- **Standard Fields**: title, creator, description, date_created, etc.
-- **Custom Fields**: Stored in PostgreSQL, queryable via DB or Solr (optional)
+  - `derivative_requests` (tenant, source file, checksum, recipe, priority, status, attempts, timings)
+  - `derivatives` (request, storage key, MIME type, size, checksum, use)
+  - `recipes` (name, version, parameters), so a recipe change is a new version and old outputs stay valid until regenerated
+  - `tenants` (storage locations, callback URL, credentials reference)
+  - `request_errors` (request, tool, exit status, stderr excerpt, category)
 
 ### Multi-Tenancy
-- **Approach**: Single database, single schema with tenant isolation
-- **Isolation Method**: PostgreSQL Row-Level Security (RLS)
-- **Tenant Identification**: `tenant_id` column + RLS policies
-- **Admin Access**: Special role to bypass RLS for reporting/migration
-
-### Data Model
-- **Fixed Fields** (indexed, queryable):
-  - `id` (UUID)
-  - `tenant_id`
-  - `title` (required)
-  - `admin_set_id`
-  - `member_ids` (array)
-  - `state` (`draft`, `pending_review`, `published`)
-  - `created_at`
-  - `updated_at`
-- **Standard Metadata** (JSONB, common across tenants):
-  - description
-  - creator
-  - subject
-  - date_created
-  - publisher
-  - language
-  - rights
-  - etc.
-- **Custom Metadata** (JSONB, tenant-specific):
-  - Flexible key-value storage
-  - Schema defined per tenant
-  - Zero data loss from source systems
+- **Isolation**: every request carries a `tenant_id`; storage keys are prefixed by tenant, and a tenant's credentials can read only its own bucket or prefix.
+- **Fairness**: one tenant's migration can't consume every worker; bulk requests are rate-limited per tenant.
 
 ---
 
 ## Functional Requirements
 
-### Migration Pipeline
-1. **File Transfer**: 
-   - Support files already on hard drives
-   - Generate manifests of transferred files with checksums
-   - Verify file integrity (hash verification optional for large imports)
+### Pipeline
+1. **Request**: the repository sends the original's location, checksum, MIME type and the derivatives it wants, with a priority (`interactive` or `bulk`).
+2. **Fetch**: the worker streams the original to its job directory, checking the checksum.
+3. **Generate**: each recipe runs its tools, writing to the job directory.
+4. **Store**: outputs are uploaded to their storage keys; existing keys are skipped.
+5. **Report**: the service records the results and calls the repository back, signed, with each derivative's key, MIME type, size, checksum and use.
 
-2. **CSV Processing**:
-   - Parse CSV/TSV files with configurable delimiters
-   - Handle large files with streaming (no full memory load)
-   - Support UTF-8 and other common encodings
-
-3. **Schema Mapping**:
-   - Map source CSV columns to internal data model
-   - Support per-tenant schema definitions
-   - Handle data type transformations (string, array, date, number)
-
-4. **Validation**:
-   - Required field validation
-   - Data type validation
-   - File existence checks
-   - Custom validation rules per tenant
-
-5. **Error Handling**:
-   - Detailed error messages for each failed record
-   - Partial success support (import what works, report errors)
-   - Error categorization (validation, file missing, etc.)
-   - Per-record errors stored in `import_errors`; structured application logs for debugging
-
-6. **Indexing**:
-   - Write to PostgreSQL (all data)
-   - Index to Solr (selected fields)
-   - Support for dynamic field addition
-
-### Metadata Flexibility
-- **Schema Definition**: Per-tenant metadata schema
-- **Flexible Storage**: All source metadata preserved
-- **Query Support**: 
-  - Full-text search on indexed fields
-  - Exact match queries
-  - Faceting/filtering on custom fields
-- **Display**: Support display of custom fields (from PostgreSQL or Solr)
+### Error Handling
+- **Categorized failures**: unreadable original, unsupported format, tool failure, tool timeout, storage error, callback error.
+- **Retries**: transient errors (storage, callback, timeout) retry with backoff; a corrupt or unsupported original fails once and is reported, not retried forever.
+- **Partial success**: a file whose video copy fails still gets its thumbnail.
+- **Visible**: per-request errors are in `request_errors` and the API; failure rates by tool and type are metrics.
 
 ### API
-- **REST API**: For programmatic imports
-  - POST /api/imports (start import)
-  - GET /api/imports/:id (check status)
-  - GET /api/imports/:id/results (detailed results)
-  - GET /api/imports/:id/errors (error details)
-- **Authentication**: API keys or JWT
-- **Rate Limiting**: Prevent abuse
-- **Pagination**: For large result sets
+- **REST API**:
+  - POST /api/derivatives (request derivatives for one file, or a batch)
+  - GET /api/derivatives/:id (status and outputs)
+  - GET /api/derivatives?tenant=&status= (list, paginated)
+  - POST /api/regenerations (regenerate by tenant, recipe and version)
+- **Callbacks**: POST to the tenant's callback URL, signed with a shared secret; retried until acknowledged.
+- **Authentication**: API keys or JWT per tenant
+- **Rate Limiting**: per tenant, separately for interactive and bulk
 - **Documentation**: OpenAPI spec is the source of truth; browsable docs at `/docs`
-
-### CLI
-- **Command Line Interface**: For batch operations
-  - `snarf import --metadata metadata.csv --files manifest.csv --tenant princeton`
-  - `snarf status --job-id xxx`
-  - `snarf list --tenant princeton`
-
-### Hyrax Integration (Phase 2)
-- **Valkyrie Adapter**: Transform normalized data to Valkyrie format
-- **Migration Support**: Import from Hyrax exports
-- **Dual-Write Mode**: Write to both new backend and Hyrax during transition
-- **Verification**: Compare data between systems
 
 ---
 
 ## Non-Functional Requirements
 
 ### Performance
-- **Memory**: Efficient for large imports (streaming, batching)
-- **Concurrency**: Handle multiple simultaneous imports
-- **Throughput**: Process 10,000 works in reasonable time (< 1 hour)
-- **Latency**: Near real-time for small imports
+- **Memory**: bounded per job regardless of file size (libvips streaming, ffmpeg)
+- **Concurrency**: several threads per worker, since tools run outside Ruby's VM lock; scale by pods
+- **Latency**: interactive requests start within seconds whatever the bulk backlog
 
 ### Reliability
-- **Resumable**: Support for retrying failed imports
-- **Idempotent**: Re-running an import doesn't create duplicates
-- **Consistent**: Data integrity across PostgreSQL and Solr
-- **Durable**: No data loss on failures
+- **Resumable**: crashed pods and lost signals are recovered by the reconciler
+- **Idempotent**: rerunning a request doesn't duplicate outputs or callbacks the repository acts on twice
+- **No leaks**: no temp files outlive their job, checked by a test that counts files before and after
 
 ### Security
 - **Authentication**: Secure API access
-- **Authorization**: Tenant isolation via RLS
-- **Input Validation**: Prevent injection attacks
-- **Audit Logging**: Track all import activities in the `audit_events` table (not application logs)
+- **Untrusted files**: originals are untrusted input to complex parsers. Tools run as a non-root user with no network access beyond storage, under resource limits; ImageMagick runs with a restrictive policy; the worker image is patched by Dependabot like the gems.
+- **Input Validation**: storage keys and callback URLs are validated (no path traversal, no callbacks to internal addresses)
 
 ### Testing
 - **Framework**: RSpec
 - **Coverage**: 100% line and branch coverage of `lib/` (SimpleCov), enforced in CI
-- **Types**: Unit tests, integration tests, end-to-end tests
-- **Fixtures**: Test data for various scenarios
-- **Mocking**: Mock external services for fast, reliable tests
-
-### Error Reporting
-- **Client-Facing**: Clear, actionable error messages
-- **Logs**: Structured logs for debugging
-- **Alerts**: Notifications for critical failures
-- **Metrics**: Track import success/failure rates
+- **Types**: unit tests, tool integration tests against the sample corpus, end-to-end tests through MinIO
+- **Comparison**: for each supported format, outputs are compared with Hyrax's for the same sample files
 
 ### Logging
 - **Where things go**:
   - Application logs (debugging/ops): `semantic_logger`, JSON to stdout, collected by the cluster. Disposable.
-  - Per-record import errors: `import_errors` table.
-  - Audit trail: `audit_events` table.
+  - Per-request errors: `request_errors` table.
 - **One logger**: Sequel, Sidekiq, Puma, and Roda request logs all routed through `semantic_logger`; async appender so logging never blocks request threads.
-- **Context**: Every job and request tagged with `tenant_id`, `import_job_id`, and `request_id`; `X-Request-Id` passed into Sidekiq job args to correlate API calls with background work.
-- **Per-class loggers**: `include SemanticLogger::Loggable`; `measure_*` for timing batches.
-- **Never log**: metadata values (may contain PII; log record IDs/row numbers instead), API keys, JWTs, presigned URLs, storage tokens.
-- **Sequel**: slow queries at `warn` via `log_warn_duration`; full SQL only at `debug`, off in production.
+- **Context**: every job and request tagged with `tenant_id`, `derivative_request_id`, and `request_id`; `X-Request-Id` passed into Sidekiq job args to correlate API calls with background work.
+- **Never log**: API keys, JWTs, presigned URLs, storage tokens, extracted text.
 - **Levels**: `error` needs a human; `warn` degraded but continuing; `info` lifecycle events; `debug` everything else.
 
 ### Deployment
-- **Containerization**: Docker(? - docker images, not necessarily docker containers); separate API (Puma) and worker (Sidekiq) processes from one image
+- **Containerization**: separate API (Puma) and worker (Sidekiq) images from one Dockerfile; the worker image carries the tools
 - **Orchestration**: Kubernetes
 - **Configuration**: Environment variables, config files, kubernetes secrets injected via 1password
-- **Scaling**: Horizontal scaling for workers, vertical scaling for cluster
+- **Scaling**: worker pods scaled from queue depth, interactive and bulk separately
 - **Monitoring**: Health checks, metrics endpoint
 
 ---
 
-## Integration Requirements
-
-### External Systems
-- **PostgreSQL**: Primary metadata storage
-- **Solr**: Search index
-- **Valkey 9** (Sidekiq needs 7.2 or later): Sidekiq job signals (not a source of truth)
-- **S3**: Primary file storage
-- **Fedora 6**: Legacy compatibility
-- **EFS**: Alternative file storage
-- **Globus**: Alternative file storage/transfer
-- **Hyrax Database**: For migration adapter (read-only)
-- **OneDrive**: Commonly used at Universities
-- **Other Systems**: Other systems commonly used by Universities for file storage and sharing?
-- **Box**: Commonly used at Universities
-
-### Data Formats
-- **Input**: CSV, TSV, JSON, BagIt (phase 2?)
-- **Output**: PostgreSQL records, Solr documents, roundtrippable CSV/TSV/JSON/BagIt - an export should be able to be imported and result in the same objects as were exported.
-- **File Manifests**: CSV with file paths and checksums
-
----
-
 ## Constraints
-
-1. **Zero Data Loss**: All source metadata must be preserved
-2. **Backward Compatibility**: Must support migration from Hyrax/Hyku
-3. **Flexibility**: Must accommodate various institution-specific schemas
-4. **Approachability**: Code must be maintainable by junior developers
-5. **Performance**: Must be significantly faster than current Ruby-based batch import
+1. **No display changes**: Hyku finds and shows the service's derivatives the way it finds Hyrax's.
+2. **Reversible**: a tenant can switch back to Hyrax's derivative job at any time.
+3. **Approachability**: code must be maintainable by junior developers; one class per recipe and per tool.
+4. **Measured**: every claim of speed or reliability is checked against Hyrax on the same files.
 
 ---
 
 ## Out of Scope (For Now)
-
-- Display/UI layer (can integrate with existing Blacklight)
-- Self-deposit UI for scholars
-- Derivative generation (thumbnails, JP2K)
-- Full text extraction
-- User management/Authentication system (reuse existing)
+- Serving derivatives or IIIF image tiles (Hyku keeps serving them)
+- Metadata, imports and migration (see `notes/migration.md`)
+- Preservation (fixity checks, preservation copies)
+- Video streaming formats (HLS, DASH)
 
 ---
 
 ## Success Criteria
-
-1. Successfully migrate a test tenant from Hyrax to new system
-2. Import 10,000 works in under 1 hour
-3. Zero data loss during migration
-4. All custom fields preserved and queryable
-5. Clear error messages for failed imports
-6. Easy for library staff to run imports themselves
+1. One Hyku tenant's image thumbnails come from the service, with Hyrax's job as fallback.
+2. No first-attempt failures over 10,000 images (Hyrax: 8%).
+3. A staff upload's thumbnail arrives within 30 seconds while a migration runs (Hyrax: median 12.7 minutes during a 2,000-work import).
+4. Image derivatives cost less worker time per file than Hyrax's.
+5. No derivatives or temp files on EFS for that tenant.

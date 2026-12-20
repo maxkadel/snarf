@@ -1,7 +1,7 @@
 ## Snarf (down)
 snarf: to eat (something) quickly or greedily
 
-Pluggable batch migration API for Postgres, Solr, and files.
+Derivatives service for Samvera repositories: thumbnails, audio and video access copies, extracted text and OCR, written to object storage. Requirements are in `architecture_requirements/requirements.md`. Snarf began as a migration service; those notes are parked in `notes/migration.md`.
 
 ## Running with Docker
 
