@@ -14,7 +14,9 @@ Profiling Bulkrax imports on a Hyku staging deployment (December 2026):
 The upstream gems (`hydra-derivatives`, `hydra-file_characterization`) get little maintenance, so improving them in place has no reviewers to lean on.
 
 ### Before building
-Profile Hyrax's derivative pipeline first: time each step (download, characterization, each tool run, upload) for images, PDFs, audio and video, so the targets below rest on measurements and the first slice is the one that costs the most.
+Profile Hyrax's derivative pipeline first: time each step (download, characterization, each tool run, upload) for images, PDFs, audio and video, so the targets below rest on measurements and the first slice is the one that costs the most. Making the thumbnail itself takes well under 2 s even for a large image (see Tool choices), so most of the 12.1 s is probably elsewhere in the job.
+
+Also try the in-place fix: hydra-derivatives 4.1 already supports libvips through `IMAGE_PROCESSOR=libvips`, though Hyrax's default is ImageMagick. If that alone fixes image derivatives, the first slice should be a different derivative type.
 
 ---
 
@@ -31,9 +33,11 @@ Profile Hyrax's derivative pipeline first: time each step (download, characteriz
 | Developer tooling | `bin/web`, `bin/worker`, `bin/console` (IRB with app loaded); Rake for migrations (`db:migrate`, `db:new_migration`) and operational tasks |
 | Database | Sequel + `sequel_pg`; Sequel migrations; `insert_conflict` for idempotent writes |
 | Background jobs | Sidekiq on Valkey 9 (BSD-licensed Redis fork; avoids Redis 8's licensing; Sidekiq needs 7.2 or later); enqueued through a thin `Snarf::Jobs.enqueue` wrapper so the backend is swappable |
-| Images | `ruby-vips` (libvips: streaming, low memory) first; ImageMagick only for formats libvips can't read |
+| Images | libvips through `ruby-vips`, in process, using `thumbnail` so JPEGs shrink while they load (see Tool choices) |
+| JPEG 2000 | libvips with OpenJPEG |
+| PDF pages | libvips `pdfload` (PDFium, else Poppler) for page images; Poppler `pdftotext` for text |
 | Audio / video | `ffmpeg` / `ffprobe` subprocesses |
-| Text and OCR | Poppler (`pdftotext`, `pdftoppm`), Tesseract (hOCR and plain text) |
+| OCR | Tesseract (hOCR and plain text) |
 | Office documents | LibreOffice headless to PDF, then the PDF path |
 | Subprocesses | One wrapper for every tool: argument arrays (never a shell string), timeout, kills the whole process group, captures stderr, records a span |
 | API param validation | `dry-validation` |
@@ -45,6 +49,26 @@ Profile Hyrax's derivative pipeline first: time each step (download, characteriz
 | Testing | RSpec, WebMock, FactoryBot; real Postgres and MinIO via docker compose; a corpus of sample files per format, including broken ones |
 | Linting / static analysis | RuboCop (style, lint, `Security/*` cops) with rubocop-rspec, rubocop-sequel and rubocop-rake; Reek (code smells) |
 | Security scanning | CodeQL; Semgrep (Ruby rulesets + project rules for shell interpolation in subprocess calls, path traversal in storage keys, SSRF in callback URLs, Sequel SQL interpolation); bundler-audit + Dependabot (weekly version PRs and security updates) |
+
+### Tool choices
+Hyku today makes image thumbnails with ImageMagick (hydra-derivatives' default), extracts PDF text through Solr, and uses ImageMagick, Ghostscript, OpenJPEG and Tesseract for IIIF Print's page images and OCR. Its IIIF image server (riiif) already uses libvips.
+
+**libvips over ImageMagick for images.** A 200×150 thumbnail, as Hyrax makes it, on a laptop (libvips 8.19, ImageMagick 7.1.2 Q16-HDRI), median of 5 runs:
+
+| Original | ImageMagick as Hyrax calls it | ImageMagick with a JPEG size hint | libvips `thumbnail` |
+|---|---:|---:|---:|
+| 2000×1400 JPEG, 1 MB | 0.16 s, 116 MB | 0.04 s, 12 MB | 0.14 s, 28 MB |
+| 6000×4200 JPEG, 4 MB | 1.31 s, 979 MB | 0.10 s, 21 MB | 0.19 s, 34 MB |
+| 8000×5600 TIFF, 128 MB | 2.40 s, 1,731 MB | 2.13 s, 1,739 MB | 0.18 s, 67 MB |
+
+- **Memory is the bigger difference.** ImageMagick decodes the whole image into memory before resizing. With 5 jobs on a worker, five TIFF masters need about 9 GB, so ImageMagick workers must be sized for the largest file. libvips streams, and its memory barely grows with image size.
+- **ImageMagick can be fast on JPEGs.** With a `jpeg:size` hint it shrinks while decoding, and it beat libvips on JPEGs here. It can't do that for TIFF, the usual archival master.
+- **Command-line timings include startup.** About 0.13 s of each libvips time is process startup, which `ruby-vips` in a long-running worker doesn't pay.
+- **libvips' own benchmark** (resize and sharpen a 10,000×10,000 TIFF) has it about 8× faster than ImageMagick with a sixteenth of the memory. The page notes its file-heavy test flatters libvips.
+
+**Not ImageMagick in the worker image.** libvips loads JPEG, JPEG 2000, TIFF, PNG, WebP, HEIC/AVIF (through libheif), PDF and more without it, and can refuse untrusted loaders (`VIPS_BLOCK_UNTRUSTED`). A format only ImageMagick reads (DICOM, for example) goes to a separate, locked-down worker under a restrictive `policy.xml`, so ImageMagick's attack surface stays out of the main path.
+
+**Still to check:** whether libvips shrinks JPEG 2000, pyramidal TIFF and PDF on load the way it does JPEG, and the output quality of each tool against Hyrax's thumbnails.
 
 ### Guardrails
 - No Rails, ActiveRecord, ActiveFedora, or Hyrax dependencies in the core service.
@@ -186,7 +210,7 @@ The outputs match what Hyrax produces today (formats, sizes and file metadata us
 
 ### Security
 - **Authentication**: Secure API access
-- **Untrusted files**: originals are untrusted input to complex parsers. Tools run as a non-root user with no network access beyond storage, under resource limits; ImageMagick runs with a restrictive policy; the worker image is patched by Dependabot like the gems.
+- **Untrusted files**: originals are untrusted input to complex parsers. Tools run as a non-root user with no network access beyond storage, under resource limits; libvips runs with untrusted loaders blocked, and ImageMagick only in its own locked-down worker; the worker image is patched by Dependabot like the gems.
 - **Input Validation**: storage keys and callback URLs are validated (no path traversal, no callbacks to internal addresses)
 
 ### Testing
