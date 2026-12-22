@@ -289,7 +289,6 @@ The outputs match what Hyrax produces today (formats, sizes and file metadata us
 
 ## Out of Scope (For Now)
 - Serving derivatives or IIIF image tiles (Hyku keeps serving them)
-- Metadata, imports and migration (see `notes/migration.md`)
 - Preservation (fixity checks, preservation copies)
 - Video streaming formats (HLS, DASH)
 
