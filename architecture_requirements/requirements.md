@@ -16,7 +16,7 @@ Profiling Bulkrax imports on a Hyku staging deployment (December 2026):
 The upstream gems (`hydra-derivatives`, `hydra-file_characterization`) get little maintenance, so improving them in place has no reviewers to lean on.
 
 ### What this is not for
-Faster image thumbnails alone don't justify a service. Setting `IMAGE_PROCESSOR=libvips` in Hyku cut the derivative job from 12.1 s to 4.2 s per 9 MB JPEG, with no failed first attempts (50 works, one run each), and about 2.9 s of what's left is Hyrax reindexing. Repositories should make that change now. The service has to earn its place on isolation, on keeping uploads ahead of bulk work, and on object storage.
+Faster image thumbnails alone don't justify a service. Setting `IMAGE_PROCESSOR=libvips` in Hyku cut the derivative job from 12.1 s to 4.2 s per 9 MB JPEG, with no failed first attempts (50 works, one run each), and about 2.9 s of what's left is Hyrax saving and reindexing. Repositories should make that change now. The service has to earn its place on isolation, on keeping uploads ahead of bulk work, and on object storage.
 
 ### Prior art
 [derivative_rodeo](https://github.com/notch8/derivative_rodeo) (2023) and its AWS Lambda companion SpaceStone made thumbnails, OCR and page images ahead of an import. Ideas worth keeping: recipes that know nothing about Rails or Hyrax, skipping outputs that already exist, and the hOCR, ALTO and word-coordinate formats IIIF Print expects. Snarf is a new codebase, not a fork.
